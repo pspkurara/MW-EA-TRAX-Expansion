@@ -81,30 +81,42 @@ void LoadExternalTracks(CatalogResult& result) {
 
         auto sidecar = path;
         sidecar.replace_extension(L".ini");
-        const auto logical = path.lexically_relative(root);
+        const auto logical = input.logical.lexically_relative(root);
         Track track;
         track.sourceKind = SourceKind::External;
         track.sourcePath = path;
         track.resolvedSourcePath = input.resolved;
         track.generateMetadata = true;
-        if (input.linkedDirectory) {
+        if (input.origin >= trackfiles::DirectoryLink) {
             // Keep user-authored metadata readable without writing through the
             // directory link. Local per-mode overrides win when present.
             auto local = root.parent_path() / L"TrackMetadata" / root.filename() / logical;
             local += L".ini";
             std::error_code localError, sourceError;
-            if (!std::filesystem::is_regular_file(local, localError) &&
-                std::filesystem::is_regular_file(sidecar, sourceError)) {
+            if (std::filesystem::is_regular_file(local, localError)) {
+                sidecar = std::move(local);
+                track.generateMetadata = false;
+            } else if (std::filesystem::is_regular_file(sidecar, sourceError)) {
                 track.generateMetadata = false;
             } else {
-                sidecar = std::move(local);
+                // Auto-generated tags are keyed to the resolved source and
+                // its stamp, not the alias. Re-targeting a shortcut or changing
+                // a track cannot silently retain the previous song's title.
+                std::error_code lengthError, timeError;
+                const auto length = std::filesystem::file_size(input.resolved, lengthError);
+                const auto time = std::filesystem::last_write_time(input.resolved, timeError);
+                auto key = WideToUtf8(LowerWide(input.resolved.wstring()));
+                if (!lengthError) key += ":" + std::to_string(length);
+                if (!timeError) key += ":" + std::to_string(time.time_since_epoch().count());
+                sidecar = root.parent_path() / L"TrackMetadata" / L"Generated" / root.filename() /
+                    Utf8ToWide(Hex64(Fnv1a64(key)) + ".ini");
             }
         }
         track.metadataPath = sidecar;
         // Retain legacy state keys for regular tracks and existing file links
         // when relative() can represent the source (it cannot cross drives).
         std::error_code relativeError;
-        const auto relative = input.linkedDirectory ? logical
+        const auto relative = input.origin >= trackfiles::DirectoryLink ? logical
             : std::filesystem::relative(input.resolved, root, relativeError);
         const auto stablePath = (relativeError || relative.empty() ? logical : relative).generic_wstring();
         track.stableKey = "external:" + LowerAscii(WideToUtf8(stablePath));

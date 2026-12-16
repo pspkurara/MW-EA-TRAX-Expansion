@@ -1,17 +1,17 @@
 #pragma once
 
+#include "TrackShortcut.h"
+
 #include <algorithm>
+#include <array>
 #include <cwctype>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
-
-#ifdef _WIN32
-#include <Windows.h>
-#endif
 
 namespace eatrax::trackfiles {
 namespace fs = std::filesystem;
@@ -51,29 +51,38 @@ inline bool IsReparsePoint(const fs::path& path) {
 #endif
 }
 
+inline bool AudioFile(const fs::path& path) {
+    const auto extension = FoldCase(path.extension().wstring());
+    return extension == L".mp3" || extension == L".wav" || extension == L".m4a";
+}
+
+enum Origin { Direct, FileLink, DirectoryLink, Shortcut };
+
 struct Input {
-    fs::path path;       // The entry under Tracks, for metadata and display.
+    fs::path path;       // A usable audio filename (never a .lnk).
+    fs::path logical;    // A stable entry in the configured Tracks tree.
     fs::path resolved;   // The resolved source, for alias detection and hashing.
-    bool linkedDirectory;
-    bool linkedFile;
+    Origin origin;
 };
 
 inline std::vector<Input> Discover(const fs::path& tracks) {
     std::error_code error;
-    auto root = fs::absolute(tracks, error).lexically_normal();
+    const auto root = fs::absolute(tracks, error).lexically_normal();
     if (error) return {};
 
-    // Walk real directories first so another alias cannot displace existing
-    // local tracks or their settings. Each resolved directory is visited once,
-    // even if a link/junction points back to an ancestor or to Tracks itself.
-    std::set<fs::path, PathOrder> local, linked;
-    (IsReparsePoint(root) ? linked : local).insert(root);
+    // Process real paths before aliases, and NTFS links before .lnk files.
+    // A canonical directory is visited once across all three queues.
+    std::array<std::map<fs::path, fs::path, PathOrder>, 4> queues;
+    queues[IsReparsePoint(root) ? DirectoryLink : Direct].emplace(root, root);
     std::set<fs::path> visited;
     std::vector<Input> candidates;
-    while (!local.empty() || !linked.empty()) {
-        const bool linkedDirectory = local.empty();
-        auto& pending = linkedDirectory ? linked : local;
-        const auto directory = *pending.begin();
+    for (;;) {
+        Origin origin = Direct;
+        while (queues[origin].empty() && origin != Shortcut)
+            origin = static_cast<Origin>(origin + 1);
+        auto& pending = queues[origin];
+        if (pending.empty()) break;
+        const auto [logicalDirectory, directory] = *pending.begin();
         pending.erase(pending.begin());
         const auto resolved = fs::canonical(directory, error);
         if (error || visited.count(Identity(resolved))) continue;
@@ -82,38 +91,52 @@ inline std::vector<Input> Discover(const fs::path& tracks) {
         visited.insert(Identity(resolved));
         for (const auto end = fs::directory_iterator{}; it != end; it.increment(error)) {
             const auto& path = it->path();
+            const auto logical = logicalDirectory / path.filename();
+            const bool reparse = IsReparsePoint(path);
+            // Do not follow redirectors *inside* a folder shortcut target.
+            // NTFS links discovered directly from Tracks are unchanged.
+            if (origin == Shortcut && reparse) continue;
             std::error_code entryError;
             const auto status = it->status(entryError);
-            if (entryError) continue; // including broken links
+            if (entryError) continue;
             if (fs::is_directory(status)) {
-                (linkedDirectory || IsReparsePoint(path) ? linked : local).insert(path);
+                queues[origin == Direct && reparse ? DirectoryLink : origin].emplace(logical, path);
             } else if (fs::is_regular_file(status)) {
-                const auto extension = FoldCase(path.extension().wstring());
-                if (extension != L".mp3" && extension != L".wav" && extension != L".m4a") continue;
-                auto target = fs::canonical(path, entryError);
-                if (!entryError) {
-                    candidates.push_back({path, std::move(target), linkedDirectory, IsReparsePoint(path)});
+#ifdef _WIN32
+                if (!reparse && FoldCase(path.extension().wstring()) == L".lnk") {
+                    const auto target = shortcuts::ReadTarget(resolved / path.filename());
+                    if (!target) continue;
+                    if (target->attributes & FILE_ATTRIBUTE_DIRECTORY) {
+                        queues[Shortcut].emplace(logical, target->path);
+                    } else if (AudioFile(target->path)) {
+                        auto canonical = fs::canonical(target->path, entryError);
+                        if (!entryError)
+                            candidates.push_back({target->path, logical, std::move(canonical), Shortcut});
+                    }
+                    continue;
                 }
+#endif
+                if (!AudioFile(path)) continue;
+                auto target = fs::canonical(path, entryError);
+                if (!entryError)
+                    candidates.push_back({path, logical, std::move(target),
+                                          origin == Direct && reparse ? FileLink : origin});
             }
         }
     }
 
-    // Pick one spelling of each resolved source. Real paths take precedence;
-    // old per-file links take precedence over newly supported directory links.
-    // The game list itself retains the lexical path order used before.
-    const auto rank = [](const Input& input) {
-        return input.linkedDirectory ? 2 : (input.linkedFile ? 1 : 0);
-    };
-    std::sort(candidates.begin(), candidates.end(), [&](const Input& a, const Input& b) {
-        if (rank(a) != rank(b)) return rank(a) < rank(b);
-        return PathOrder{}(a.path, b.path);
+    // Keep the previously supported spelling for duplicates, then sort the
+    // actual music list by its logical paths rather than by library locations.
+    std::sort(candidates.begin(), candidates.end(), [](const Input& a, const Input& b) {
+        if (a.origin != b.origin) return a.origin < b.origin;
+        return PathOrder{}(a.logical, b.logical);
     });
     std::set<fs::path> seenFiles;
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const Input& input) {
         return !seenFiles.insert(Identity(input.resolved)).second;
     }), candidates.end());
     std::sort(candidates.begin(), candidates.end(), [](const Input& a, const Input& b) {
-        return PathOrder{}(a.path, b.path);
+        return PathOrder{}(a.logical, b.logical);
     });
     return candidates;
 }

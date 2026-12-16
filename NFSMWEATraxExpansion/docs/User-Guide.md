@@ -52,13 +52,13 @@ JapaneseMetadata=1 displays original Japanese metadata (Japanese-capable fonts r
 
 ### MP3・WAV・M4Aを追加する
 
-ゲーム終了中に `Tracks` にファイルをコピーします。サブフォルダーのほか、Windowsのディレクトリシンボリックリンクやジャンクションも使用できます。`StreamerTracks` も同様です。リンク先への循環はたどらず、同じファイルへの複数のリンクは一曲にまとめます。曲の追加・削除・差し替え後は次回起動時に必要なデータが生成されます。完了通知が出たらゲームを起動し直してください。
+ゲーム終了中に `Tracks` にファイルをコピーします。サブフォルダーのほか、Windowsのディレクトリシンボリックリンク・ジャンクション・ショートカット (`.lnk`) が使えます。`StreamerTracks` も同様です。リンク先への循環はたどらず、同じファイルへの複数のリンクは一曲にまとめます。ショートカットは、存在するローカルフォルダーまたは対応音源を直接指すものに限ります。引数付き・ネットワーク参照・URLショートカット等は対象外です。ショートカットのパスに含まれるシンボリックリンク／ジャンクションはたどりません。曲の追加・削除・差し替え後は次回起動時に必要なデータが生成されます。完了通知が出たらゲームを起動し直してください。
 
 同名INIがない場合は、音源の曲名・アーティスト・アルバムタグからUTF-16 LEのINIを自動生成します。Track欄には英字表記、OriginalMetadata欄には元の情報を保存し、日本語表示が有効なら元の情報を表示します。読みタグがあれば優先し、不明な読みは推定するため、人名・固有名詞は必要に応じて修正してください。既存INIは上書きしません。タグがない曲名にはファイル名を使用します。M4AはAAC・ALACに対応し、DRMで保護された音源は対象外です。
 
 曲名・アーティスト名を指定したい場合は、音源と同じ場所に同名のINIを作成します。例：`My Song.mp3` と `My Song.ini`。INIは省略できます。日本語を含むINIは「UTF-16 LE（BOM付き）」で保存してください。
 
-ディレクトリリンク経由の曲は、リンク先に同名INIがあれば読み取り専用で参照します。自動生成や上書き用のINIはMOD内の `TrackMetadata/Tracks` または `TrackMetadata/StreamerTracks` に置き、リンク先へは書き込みません。例：`Tracks/Library/My Song.mp3` のローカル設定は `TrackMetadata/Tracks/Library/My Song.mp3.ini` です。
+ディレクトリリンクやショートカット経由の曲は、リンク先に同名INIがあれば読み取り専用で参照します。自動生成はMOD内の `TrackMetadata/Generated` で行い、リンク先へは書き込みません。手動で上書きするには、例えば `Tracks/Library.lnk/My Song.mp3` の設定を `TrackMetadata/Tracks/Library.lnk/My Song.mp3.ini` に置きます。配信用は `TrackMetadata/StreamerTracks`、曲ファイルへのショートカットなら `TrackMetadata/Tracks/My Song.lnk.ini` です。
 
 ```ini
 [Track]
@@ -163,13 +163,13 @@ The in-world song panel is positioned at the upper left for your screen's aspect
 
 ### Adding MP3/WAV/M4A music
 
-With the game closed, copy audio files into `Tracks`. Subfolders, Windows directory symbolic links and junctions are supported here and in `StreamerTracks`. The same resolved file is imported once, and directory cycles are not traversed. Adding, removing or replacing music triggers the necessary generation on the next launch. Restart the game when the completion notice appears.
+With the game closed, copy audio files into `Tracks`. Subfolders, Windows directory symbolic links, junctions and shortcuts (`.lnk`) are supported here and in `StreamerTracks`. The same resolved file is imported once, and directory cycles are not traversed. A shortcut must point directly to an existing local folder or supported audio file. Shortcuts with arguments, network paths, or intervening filesystem redirectors, and URL shortcuts, are ignored. Adding, removing or replacing music triggers the necessary generation on the next launch. Restart the game when the completion notice appears.
 
 When no matching INI exists, title, artist and album tags create a UTF-16 LE INI automatically. Track fields retain romanized text; OriginalMetadata retains the original text used when Japanese display is enabled. Reading tags are preferred; unknown readings are estimated and can be corrected manually, especially for names. Existing INIs are never overwritten. Missing title tags fall back to the filename. M4A supports AAC and ALAC; DRM-protected audio is not supported.
 
 To specify display information, create an optional INI next to the audio with the same base name, such as `My Song.mp3` and `My Song.ini`. Save INIs containing Japanese text as UTF-16 LE with BOM.
 
-For audio reached through a directory link, existing sidecars at the source may be read, but generated sidecars and local overrides go under the MOD's `TrackMetadata/Tracks` or `TrackMetadata/StreamerTracks` instead. For example, `Tracks/Library/My Song.mp3` uses the local override at `TrackMetadata/Tracks/Library/My Song.mp3.ini`. The linked directory is not written to.
+For audio reached through a directory link or shortcut, existing sidecars at the source may be read, but new sidecars are generated under the MOD's `TrackMetadata/Generated` directory. For example, override `Tracks/Library.lnk/My Song.mp3` at `TrackMetadata/Tracks/Library.lnk/My Song.mp3.ini`, and a shortcut to one file at `TrackMetadata/Tracks/My Song.lnk.ini`. Use `TrackMetadata/StreamerTracks` for Streamer Mode overrides. The linked directory is not written to.
 
 ```ini
 [Track]
@@ -231,6 +231,19 @@ Song switches take effect at the next pursuit start without interrupting the cur
 - Generation fails: check free space and write access to the folder. Details are recorded in `Cache/Build.log` and `NFSMWEATraxExpansion.log` inside the MOD folder.
 - Updating: close the game and back up your settings and added audio. Preserve configured INI files and transfer settings as needed.
 - Removing: close the game, move your added audio somewhere safe, then remove `scripts/NFSMWEATraxExpansion.asi` and the `scripts/NFSMWEATraxExpansion` folder.
+
+## Manual refresh / 手動で再生成
+
+The game checks for changed audio, links and shortcuts at startup and reuses its cache when unchanged. To prepare a changed playlist before launching, open PowerShell in the game directory **with the game closed**:
+
+```powershell
+$mod = (Resolve-Path '.\scripts\NFSMWEATraxExpansion').Path
+& "$mod\Runtime\BuildCache.exe" --mod-root "$mod"
+```
+
+Exit code 0 is a cache hit, and 2 is a successful rebuild. Add `--force` to rehash and re-encode the selected cache even if the files have matching sizes and timestamps. Original audio and user settings are not changed. The command uses the configured Streamer Mode unless explicitly overridden.
+
+曲の追加・削除・更新・ショートカットのリンク先変更は起動時に検知します。ゲームを閉じた状態で上記コマンドを実行して、次回起動前に準備することもできます。終了コード0はキャッシュ再利用、2は生成成功です。`--force` を付けるとサイズ・更新日時が同じ場合でも再照合・再エンコードします。
 
 ## Display and troubleshooting / 表示・トラブル調査
 

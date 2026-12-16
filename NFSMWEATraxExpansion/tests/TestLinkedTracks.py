@@ -19,6 +19,18 @@ def junction(path, target):
                    check=True, capture_output=True)
 
 
+def shortcut(path, target, arguments=''):
+    # Save format with Windows' own Shell Link writer; never execute the link.
+    env = {**os.environ, 'EATRAX_FIXTURE_LINK': str(path),
+           'EATRAX_FIXTURE_TARGET': str(target), 'EATRAX_FIXTURE_ARGUMENTS': arguments}
+    script = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:EATRAX_FIXTURE_LINK);"
+              "$s.TargetPath=$env:EATRAX_FIXTURE_TARGET;"
+              "if($env:EATRAX_FIXTURE_ARGUMENTS){$s.Arguments=$env:EATRAX_FIXTURE_ARGUMENTS};"
+              "$s.Save()")
+    subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+                   env=env, check=True, capture_output=True, timeout=15)
+
+
 def song(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), 'wb') as stream:
@@ -68,8 +80,8 @@ class LinkedTracksTests(unittest.TestCase):
         self.assert_paths(tracks, ['A-directory-link/one/Song.wav', 'A-directory-link/two/Song.wav',
                                    'Native.wav'])
         self.assertEqual(tracks, self.catalog())
-        generated = self.mod / 'TrackMetadata/Tracks/A-directory-link/one/Song.wav.ini'
-        self.assertEqual(Path(tracks[0]['metadata_path']), generated)
+        generated = Path(tracks[0]['metadata_path'])
+        self.assertEqual(generated.parent, self.mod / 'TrackMetadata/Generated/Tracks')
         self.assertFalse(tracks[1]['generate_metadata'])
         self.assertEqual(Path(tracks[2]['metadata_path']), direct.with_suffix('.ini'))
         prepare_sidecars(self.mod, tracks)
@@ -90,8 +102,8 @@ class LinkedTracksTests(unittest.TestCase):
         self.assertEqual(self.catalog(), [])
         tracks = self.catalog(1)
         self.assert_paths(tracks, ['Folder/Music.wav'], root=streamer)
-        metadata = self.mod / 'TrackMetadata/StreamerTracks/Folder/Music.wav.ini'
-        self.assertEqual(Path(tracks[0]['metadata_path']), metadata)
+        metadata = Path(tracks[0]['metadata_path'])
+        self.assertEqual(metadata.parent, self.mod / 'TrackMetadata/Generated/StreamerTracks')
         prepare_sidecars(self.mod, tracks)
         self.assertTrue(metadata.is_file())
         self.assertFalse(source.with_suffix('.ini').exists())
@@ -123,6 +135,49 @@ class LinkedTracksTests(unittest.TestCase):
         self.assertTrue(any('metadata destination contains a directory link' in m for m in messages))
         self.assertFalse(source.with_suffix('.ini').exists())
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_windows_shortcuts_with_local_file_and_directory_targets(self):
+        album = self.external / 'Album'
+        first = song(album / '001.wav')
+        single = song(self.external / '曲.wav')
+        shortcut(self.tracks / 'A-Album.lnk', album)
+        shortcut(self.tracks / 'B-File.lnk', single)
+        shortcut(self.tracks / 'Z-Duplicate.lnk', album)
+        shortcut(album / 'Cycle.lnk', self.tracks)
+        tracks = self.catalog()
+        self.assertEqual([Path(t['path']) for t in tracks], [first, single])
+        self.assertEqual(tracks, self.catalog())
+        prepare_sidecars(self.mod, tracks)
+        original_meta = Path(tracks[1]['metadata_path'])
+        self.assertTrue(original_meta.is_file())
+        self.assertFalse(first.with_suffix('.ini').exists())
+        self.assertFalse(single.with_suffix('.ini').exists())
+        second = song(album / '002.wav')
+        new_target = song(self.external / 'Replacement.wav')
+        shortcut(self.tracks / 'B-File.lnk', new_target)
+        tracks = self.catalog()
+        self.assertEqual([Path(t['path']) for t in tracks], [first, second, new_target])
+        self.assertNotEqual(Path(tracks[2]['metadata_path']), original_meta)
+        prepare_sidecars(self.mod, tracks)
+        self.assertIn('title=Replacement', self.run_probe('--catalog', self.mod))
+        second.unlink()
+        self.assertEqual([Path(t['path']) for t in self.catalog()], [first, new_target])
+        self.assertFalse(new_target.with_suffix('.ini').exists())
+        self.assertFalse(any(album.glob('*.ini')))
+
+    def test_shortcuts_refuse_arguments_invalid_or_unsupported_targets(self):
+        playable = song(self.tracks / 'Valid.wav')
+        args_target = song(self.external / 'WithArgs.wav')
+        shortcut(self.tracks / 'Arguments.lnk', args_target, '--fixture')
+        dead = song(self.external / 'Gone.wav')
+        shortcut(self.tracks / 'Missing.lnk', dead)
+        dead.unlink()
+        other = self.external / 'Unsupported.txt'
+        other.write_text('not a song', encoding='ascii')
+        shortcut(self.tracks / 'Unsupported.lnk', other)
+        (self.tracks / 'Bad.lnk').write_bytes(b'invalid')
+        (self.tracks / 'Website.url').write_text('[InternetShortcut]\nURL=https://example.invalid/')
+        self.assertEqual([Path(t['path']) for t in self.catalog()], [playable])
 
     def test_inaccessible_branch_does_not_hide_other_tracks(self):
         denied = self.external / 'inaccessible'

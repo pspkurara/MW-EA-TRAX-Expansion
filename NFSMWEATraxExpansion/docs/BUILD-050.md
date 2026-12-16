@@ -49,5 +49,5 @@ Run `python -X utf8 NFSMWEATraxExpansion/tests/TestCacheHeaders.py` for syntheti
 
 `TestLinkedTracks.py` uses the Win32 Probe and synthetic WAVs on an NTFS volume.
 Run it with Windows Developer Mode enabled or from a shell permitted to create symbolic links.
-It checks directory links and junctions, cycles, inaccessible and dangling targets,
+It checks directory links, junctions and Windows-authored shortcuts, cycles, inaccessible and dangling targets,
 alias ordering and de-duplication, and MOD-owned sidecars for linked audio.

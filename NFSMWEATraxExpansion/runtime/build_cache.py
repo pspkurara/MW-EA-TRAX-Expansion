@@ -50,7 +50,10 @@ def main():
         if output is not None and hasattr(output,'reconfigure'):
             output.reconfigure(encoding='utf-8',errors='backslashreplace')
     ap=argparse.ArgumentParser();ap.add_argument('--mod-root',type=Path,required=True)
-    ap.add_argument('--streamer-mode',type=int,choices=[0,1],default=None);args=ap.parse_args()
+    ap.add_argument('--streamer-mode',type=int,choices=[0,1],default=None)
+    ap.add_argument('--force',action='store_true',
+                    help='Rehash and rebuild the selected cache; close the game before running manually.')
+    args=ap.parse_args()
     mod=args.mod_root.resolve();game=mod.parents[1]
     ini=config(mod/'NFSMWEATraxExpansion.ini')
     streamer=ini.getboolean('Main','StreamerMode',fallback=False) if args.streamer_mode is None else bool(args.streamer_mode)
@@ -82,7 +85,7 @@ def main():
                 path=path.resolve();key=str(path);stat=stamp(path)
                 if key in hashes:return hashes[key]['hash']
                 old=saved_hashes.get(key,{})
-                h=old.get('hash') if old.get('stat')==stat else None
+                h=old.get('hash') if not args.force and old.get('stat')==stat else None
                 if not h:h=sha(path);hash_reads+=1
                 hashes[key]={'stat':stat,'hash':h};return h
             stock=game/'SOUND/PFDATA/MW_Music.mpf';stockmus=stock.with_suffix('.mus')
@@ -117,12 +120,12 @@ def main():
             if record.exists():
                 previous=json.loads(record.read_text())
                 valid_outputs=all((cache/name).exists() and stamp(cache/name)==previous.get('output_stats',{}).get(name) for name in previous.get('outputs',{})) and len(previous.get('outputs',{}))==3
-                if previous.get('fingerprint')==fingerprint and valid_outputs:
+                if not args.force and previous.get('fingerprint')==fingerprint and valid_outputs:
                     say(f'CACHE HIT: {len(jobs)} songs; source_hash_reads={hash_reads}; bank_reads=0');return 0
                 old=previous.get('signature',{})
                 # v4 audio is already compressed and normalized; only repair its
                 # signed header encoding during copy. No lossy re-encoding.
-                if valid_outputs and old.get('version') in (4, VERSION):
+                if not args.force and valid_outputs and old.get('version') in (4, VERSION):
                     old_samples=n.samples((cache/'EA_TRAX.mpf').read_bytes())
                     for job,measurement in zip(old.get('jobs',[]),previous.get('measurements',[])):
                         reusable[source_key(job,old.get('volume'))]=(old_samples[measurement['sample']-1][0]*128,measurement)
