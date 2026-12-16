@@ -3,6 +3,7 @@ from pathlib import Path
 import configparser
 import os
 import re
+import stat
 import struct
 import sys
 import tempfile
@@ -16,7 +17,6 @@ from pykakasi import kakasi
 from jaconv import kata2hira
 
 _romanizer = None
-EXTENSIONS = {'.mp3', '.wav', '.m4a'}
 
 
 def clean(value):
@@ -124,10 +124,10 @@ def artist_display(original, reading):
     return rendered[:1].upper() + rendered[1:]
 
 
-def create_sidecar(path, log=print, artist_readings=None):
+def create_sidecar(path, log=print, artist_readings=None, destination=None):
     path = Path(path)
-    sidecar = path.with_suffix('.ini')
-    if sidecar.exists():
+    sidecar = Path(destination) if destination is not None else path.with_suffix('.ini')
+    if os.path.lexists(sidecar):
         return False
     try:
         tags = read_tags(path)
@@ -161,7 +161,7 @@ def create_sidecar(path, log=print, artist_readings=None):
     # A user-created INI wins even if it appeared during metadata extraction.
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-16', dir=path.parent,
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-16', dir=sidecar.parent,
                                          prefix='.eatrax-', suffix='.tmp', delete=False) as output:
             temporary = Path(output.name)
             output.write('; Generated from audio tags. Edit Track fields to customize display.\n'
@@ -180,18 +180,36 @@ def create_sidecar(path, log=print, artist_readings=None):
             temporary.unlink(missing_ok=True)
 
 
-def prepare_sidecars(mod, enabled=True, log=print, tracks_directory="Tracks"):
-    if not enabled:
-        return
-    tracks = Path(mod) / tracks_directory
-    files = [p for p in sorted(tracks.rglob('*'), key=lambda p: str(p).lower())
-             if p.is_file() and p.suffix.lower() in EXTENSIONS]
-    if all(p.with_suffix('.ini').exists() for p in files):
+def ensure_metadata_directory(mod, directory):
+    """Create only real directories under the resolved MOD root, not source links."""
+    relative = directory.relative_to(mod)
+    if '..' in relative.parts:
+        raise ValueError('metadata destination escapes the MOD directory')
+    current = mod
+    for part in relative.parts:
+        current /= part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            current.mkdir(exist_ok=True)
+            info = current.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or
+                getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError('metadata destination contains a directory link')
+
+
+def prepare_sidecars(mod, jobs, log=print):
+    """Use the same accepted paths as the native catalog; never rewalk links."""
+    mod = Path(mod).resolve()
+    external = [j for j in jobs if j['kind'] == 'external']
+    missing = [(Path(j['path']), Path(j['metadata_path'])) for j in external
+               if j.get('generate_metadata') and not os.path.lexists(j['metadata_path'])]
+    if not missing:
         return
     candidates = {}
-    for path in files:
+    for job in external:
         try:
-            tags = read_tags(path)
+            tags = read_tags(Path(job['path']))
             originals, readings = tags['Artist'].split(' & '), tags['ArtistReading'].split(' & ')
             if len(originals) == len(readings):
                 for original, reading in zip(originals, readings):
@@ -200,8 +218,9 @@ def prepare_sidecars(mod, enabled=True, log=print, tracks_directory="Tracks"):
         except Exception:
             pass
     known = {original: next(iter(values)) for original, values in candidates.items() if len(values) == 1}
-    for path in files:
+    for path, destination in missing:
         try:
-            create_sidecar(path, log, known)
-        except OSError as error:
+            ensure_metadata_directory(mod, destination.parent)
+            create_sidecar(path, log, known, destination=destination)
+        except (OSError, ValueError) as error:
             log(f'Metadata INI could not be written: {path.name}: {error}')

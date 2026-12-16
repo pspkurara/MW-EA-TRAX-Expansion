@@ -24,6 +24,9 @@ enum class SourceKind {
 struct Track {
     SourceKind sourceKind = SourceKind::External;
     std::filesystem::path sourcePath;
+    std::filesystem::path resolvedSourcePath;
+    std::filesystem::path metadataPath;
+    bool generateMetadata = false;
     int subsong = 0;
     std::string stableKey;
     std::string stateSection;

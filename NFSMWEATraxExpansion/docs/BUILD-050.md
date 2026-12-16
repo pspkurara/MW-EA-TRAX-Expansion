@@ -14,6 +14,7 @@ python -m pip install --target NFSMWEATraxExpansion/runtime/vendor -r NFSMWEATra
 ./NFSMWEATraxExpansion/bin/Release/StartupTests.exe
 ./NFSMWEATraxExpansion/tools/Test-UpdateNotice.ps1
 python NFSMWEATraxExpansion/tests/TestMetadata.py
+python NFSMWEATraxExpansion/tests/TestLinkedTracks.py
 ```
 
 Use `Build-050.ps1 -SkipRuntime` for the native ASI/Probe and converter only. Native outputs are under `NFSMWEATraxExpansion/bin/Release`; the converter is under `converter`; the complete frozen helper is under `staging/eatrax-050-runtime/BuildCache`. Do not copy only its EXE: all `_internal` files are required.
@@ -45,3 +46,8 @@ requirements.txtの依存ライブラリをruntime/vendorへ導入してからBu
 Build `Issue1Tests.vcxproj` with MSBuild (`/p:Configuration=Release /p:Platform=Win32 /nr:false`) and run `bin/Release/Issue1RuntimeTests.exe <new empty temporary folder>`. This tests the actual save-write callback, stock persistence/profile separation, streamer state protection, the one-switch metadata presentation and diagnostics. It never opens a game process or user save.
 
 Run `python -X utf8 NFSMWEATraxExpansion/tests/TestCacheHeaders.py` for synthetic cache headers. Optional `TestNativeMusicFlow.py <owned speed.exe>` needs `pefile` and `unicorn` and executes isolated native scheduling bytes. These checks do not replace in-game testing.
+
+`TestLinkedTracks.py` uses the Win32 Probe and synthetic WAVs on an NTFS volume.
+Run it with Windows Developer Mode enabled or from a shell permitted to create symbolic links.
+It checks directory links, junctions and Windows-authored shortcuts, cycles, inaccessible and dangling targets,
+alias ordering and de-duplication, and MOD-owned sidecars for linked audio.
