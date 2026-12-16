@@ -2,6 +2,7 @@
 
 #include "AudioEngine.h"
 #include "Utilities.h"
+#include "TrackFiles.h"
 #include "VgmSource.h"
 #include "Loudness.h"
 #include "PursuitPolicy.h"
@@ -63,27 +64,10 @@ std::string MetadataValue(const std::filesystem::path& path, const wchar_t* sect
 void LoadExternalTracks(CatalogResult& result) {
     std::error_code error;
     std::filesystem::create_directories(result.config.tracksDirectory, error);
-    std::vector<std::filesystem::path> files;
-    std::filesystem::recursive_directory_iterator iterator(
-        result.config.tracksDirectory,
-        std::filesystem::directory_options::skip_permission_denied, error);
-    const std::filesystem::recursive_directory_iterator end;
-    for (; iterator != end; iterator.increment(error)) {
-        if (error) {
-            error.clear();
-            continue;
-        }
-        if (!iterator->is_regular_file(error)) continue;
-        const std::wstring extension = LowerWide(iterator->path().extension().wstring());
-        if (extension == L".mp3" || extension == L".wav" || extension == L".m4a") {
-            files.push_back(iterator->path());
-        }
-    }
-    std::sort(files.begin(), files.end(), [](const auto& left, const auto& right) {
-        return LowerWide(left.wstring()) < LowerWide(right.wstring());
-    });
-
-    for (const auto& path : files) {
+    const auto root = std::filesystem::absolute(result.config.tracksDirectory, error).lexically_normal();
+    if (error) return;
+    for (const auto& input : trackfiles::Discover(root)) {
+        const auto& path = input.path;
         if (result.tracks.size() >= result.config.maxCustomTracks) {
             result.warnings.push_back("custom track limit reached; remaining external files skipped");
             return;
@@ -95,16 +79,34 @@ void LoadExternalTracks(CatalogResult& result) {
             continue;
         }
 
-        std::filesystem::path sidecar = path;
+        auto sidecar = path;
         sidecar.replace_extension(L".ini");
+        const auto logical = path.lexically_relative(root);
         Track track;
         track.sourceKind = SourceKind::External;
         track.sourcePath = path;
+        track.resolvedSourcePath = input.resolved;
+        track.generateMetadata = true;
+        if (input.linkedDirectory) {
+            // Keep user-authored metadata readable without writing through the
+            // directory link. Local per-mode overrides win when present.
+            auto local = root.parent_path() / L"TrackMetadata" / root.filename() / logical;
+            local += L".ini";
+            std::error_code localError, sourceError;
+            if (!std::filesystem::is_regular_file(local, localError) &&
+                std::filesystem::is_regular_file(sidecar, sourceError)) {
+                track.generateMetadata = false;
+            } else {
+                sidecar = std::move(local);
+            }
+        }
+        track.metadataPath = sidecar;
+        // Retain legacy state keys for regular tracks and existing file links
+        // when relative() can represent the source (it cannot cross drives).
         std::error_code relativeError;
-        const auto relative = std::filesystem::relative(path, result.config.tracksDirectory,
-                                                         relativeError);
-        const std::wstring stablePath =
-            relativeError ? path.filename().wstring() : relative.generic_wstring();
+        const auto relative = input.linkedDirectory ? logical
+            : std::filesystem::relative(input.resolved, root, relativeError);
+        const auto stablePath = (relativeError || relative.empty() ? logical : relative).generic_wstring();
         track.stableKey = "external:" + LowerAscii(WideToUtf8(stablePath));
         track.title = MetadataValue(sidecar, L"Track", L"Title", path.stem().c_str());
         track.artist = MetadataValue(sidecar, L"Track", L"Artist", L"Custom");
@@ -299,7 +301,7 @@ bool LoadNativeMusic(CatalogResult& catalog, std::string* error) {
     unsigned sourceIndex = 0;
     for (auto* list : {&catalog.tracks, &catalog.pursuitTracks}) {
         for (auto& track : *list) {
-            std::string identity = hash(track.sourcePath);
+            std::string identity = hash(track.resolvedSourcePath.empty() ? track.sourcePath : track.resolvedSourcePath);
             if (track.sourceKind == SourceKind::Underground2MusicSfx) {
                 auto mus = track.sourcePath; mus.replace_extension(L".mus");
                 identity += "_" + hash(mus);

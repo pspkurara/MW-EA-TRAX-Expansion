@@ -64,8 +64,12 @@ def main():
         try:
             volume=ini.getfloat('Main','VolumeMultiplier',fallback=1)
             if not math.isfinite(volume) or not 0<=volume<=2:raise ValueError('VolumeMultiplier must be 0..2')
-            prepare_sidecars(mod, streamer or ini.getboolean('Main','LoadExternalTracks',fallback=True), say, 'StreamerTracks' if streamer else 'Tracks')
             jobs=json.loads(run([probe,'--export-native-jobs',mod,int(streamer)]).stdout.decode('utf-8-sig'))
+            prepare_sidecars(mod, jobs, say)
+            # Metadata edits do not affect the encoded music or its cache identity.
+            for job in jobs:
+                job.pop('metadata_path', None)
+                job.pop('generate_metadata', None)
             if streamer and not jobs:raise ValueError('StreamerTracks has no playable songs. Add music before enabling StreamerMode. / StreamerTracksに再生可能な音源を配置してください。')
             if len(jobs)>94:raise ValueError('Native bank supports at most 94 added songs with this pursuit pack')
             hashfile=cache/'FileHashes.json'
@@ -86,8 +90,11 @@ def main():
             # Existing measured reference, valid only for this exact owned stock pair.
             if basis!={'mpf':'15C7FDAA626940319A74965D4D68DB1507475BA743D574C5AA6DE214482E785B','mus':'BB191D34C4C3AC3B5BD33A9E02049A08DF13014E4FB5C8D7D07320ABAE1C5811'}:
                 raise ValueError('Unsupported vanilla music identity')
-            for j in jobs:
-                path=Path(j['path']);j['hash']=identity(path)
+            # Resolve each source once for hashing and encoding. A link
+            # retargeted during conversion cannot put other audio in this bank.
+            sources=[Path(j['path']).resolve(strict=True) for j in jobs]
+            for j,path in zip(jobs,sources):
+                j['hash']=identity(path)
                 if j['kind']=='musicsfx':j['hash']+='_'+identity(path.with_suffix('.mus'))
             packdir=mod/'Pursuit';packfile=packdir/'CustomPursuit.mpf';packmus=packfile.with_suffix('.mus');packini=packdir/'Pursuit.ini'
             present=[p.exists() for p in [packfile,packmus,packini]]
@@ -140,7 +147,7 @@ def main():
                         with silent.open('rb') as encoded:shutil.copyfileobj(encoded,dest)
                         for sample in range(1316,3241):ss[sample-1]=(offset,1000)
                     for index,j in enumerate(jobs):
-                        source=Path(j['path']);pcm=work/'source.wav';normalized=work/'normalized.wav';stream=work/'stream.asf'
+                        source=sources[index];pcm=work/'source.wav';normalized=work/'normalized.wav';stream=work/'stream.asf'
                         reused=reusable.get(source_key(j,volume))
                         dest.write(bytes((-dest.tell())%128));offset=dest.tell()
                         if reused:
