@@ -443,7 +443,12 @@ int wmain(const int argc, wchar_t** argv) {
             if (i) std::cout << ',';
             std::cout << "{\"path\":" << quote(WideToUtf8(t.sourcePath.wstring()))
                 << ",\"kind\":" << quote(t.sourceKind == SourceKind::External ? "external" : "musicsfx")
-                << ",\"subsong\":" << t.subsong << "}";
+                << ",\"subsong\":" << t.subsong;
+            if (t.sourceKind == SourceKind::External) {
+                std::cout << ",\"metadata_path\":" << quote(WideToUtf8(t.metadataPath.wstring()))
+                    << ",\"generate_metadata\":" << (t.generateMetadata ? "true" : "false");
+            }
+            std::cout << "}";
         }
         std::cout << "]\n";
         return 0;

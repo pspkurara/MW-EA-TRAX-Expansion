@@ -1154,7 +1154,7 @@ bool InstallUnicodeMetadata(std::string* error) {
         !CreateHook(0x0057E8C0, MetadataAssign, &g_originalMetadataAssign, error)) return false;
     for (auto& track : g_catalog->tracks) {
         if (track.sourceKind != SourceKind::External) continue;
-        auto ini = track.sourcePath; ini.replace_extension(L".ini");
+        const auto& ini = track.metadataPath;
         auto registerText = [&](const wchar_t* field, std::string& display) {
             const auto manual = ReadIniString(ini, L"Track", field, L"");
             auto original = ReadIniString(ini, L"OriginalMetadata", field, manual.c_str());
